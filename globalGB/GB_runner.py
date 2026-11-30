@@ -143,7 +143,8 @@ class GBSearchRunner:
         with h5py.File(self.datapath, "r") as fid:
             orbits_data = fid["orbits"]
             sampling = dict(orbits_data["sampling"].attrs)
-            t_grid = np.arange(sampling["t0"], sampling["t0"] + sampling["duration"], sampling["dt"])
+            n_orbit = orbits_data["sc_position_1"].shape[0]
+            t_grid = sampling["t0"] + sampling["dt"] * np.arange(n_orbit)
             spacecraft_positions = np.stack(
                 [
                     orbits_data["sc_position_1"][:],
@@ -527,7 +528,7 @@ class GBSearchRunner:
     def run(self) -> None:
         self.load_data()
         self.prepare_frequency_windows()
-        self.subtract_neighboring_windows()
+        # self.subtract_neighboring_windows()
         if self.which_run in ["even"]:
             self.remove_even_windows_if_unchanged()
         self.prepare_output_paths()

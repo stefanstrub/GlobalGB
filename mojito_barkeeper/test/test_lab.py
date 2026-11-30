@@ -739,9 +739,13 @@ class TestProcessedResult:
 
         with h5py.File(path, "r") as handle:
             assert "ltts" in handle
+            # Time-indexed auxiliary data is cut to the processed window.
             assert handle["ltts/sampling"].attrs["size"] == 80
             assert handle["ltts/ltt_12"].shape == (80,)
             assert handle.attrs["lolipops_version"] == "0.0-test"
+            # The barkeeper's own TDI output and attributes replace the source's.
+            assert handle["tdis/A2"].shape == (80,)
+            assert handle.attrs["pipeline_name"].startswith("mojito-barkeeper-processed")
 
 
 class TestDiscovery:

@@ -63,7 +63,13 @@ from mojito_barkeeper.lab import (  # noqa: E402
     suggest_ui_scale,
 )
 
-CHANNEL_SETS = {"XYZ": XYZ_CHANNELS, "AET": AET_CHANNELS}
+CHANNEL_SETS = {
+    "XYZ": XYZ_CHANNELS,
+    "AET": AET_CHANNELS,
+    "XYZ + AET": XYZ_CHANNELS + AET_CHANNELS,
+}
+#: Channel set the plot is drawn from when several sets are processed together.
+PLOT_CHANNEL_SET = XYZ_CHANNELS
 WINDOW_TYPES = ("tukey", "hann", "hamming", "blackman", "planck")
 NATIVE_CADENCE = "native (no downsampling)"
 CADENCE_LABELS = tuple(
@@ -1515,7 +1521,8 @@ class MojitoPipelineGUI(tk.Tk):
     def _plot(self, result) -> None:
         """Draw the first channel: breakdown plus total, or a lone signal on its own."""
         title = f"{result.summary}   ({result.duration / 86400:.2f} d @ dt={result.dt:g} s)"
-        channel = result.channels[0]
+        plot_channels = [c for c in result.channels if c in PLOT_CHANNEL_SET] or list(result.channels)
+        channel = plot_channels[0]
         time_limits = self._axis_limits(
             self.var_time_xmin,
             self.var_time_xmax,

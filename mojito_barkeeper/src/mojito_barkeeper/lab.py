@@ -922,9 +922,11 @@ def _copy_time_sliced_group(
                 else:
                     t0 = float(item.attrs["t0"])
                     dt = float(item.attrs["dt"])
+                    for attr_name, value in item.attrs.items():
+                        sub.attrs[attr_name] = value
                     sub.attrs["t0"] = t0 + start * dt
-                    sub.attrs["dt"] = dt
                     sub.attrs["size"] = stop - start
+                    sub.attrs["duration"] = (stop - start) * dt
             else:
                 _copy_time_sliced_group(src, dst, key, start, stop)
         elif item.shape and item.shape[0] >= stop:
@@ -933,35 +935,57 @@ def _copy_time_sliced_group(
             dst.create_dataset(key, data=item[()])
 
 
-def _copy_auxiliary_groups(
-    dest,
-    source_path: str,
-    *,
-    t_start: float,
-    t_end: float,
-) -> None:
-    """Copy LTT, orbit, and noise data from a source Mojito L1 file."""
+def _is_time_indexed(group) -> bool:
+    """True for a group whose ``sampling`` subgroup describes a time axis."""
+    sampling = group.get("sampling") if hasattr(group, "get") else None
+    return sampling is not None and "t0" in sampling.attrs and "dt" in sampling.attrs
+
+
+def _copy_auxiliary_groups(dest, source_path: str, *, t_start: float, t_end: float) -> None:
+    """
+    Copy everything from the source Mojito L1 file that the barkeeper did not write.
+
+    Time-indexed groups (LTTs, orbits, ...) and the source TDI entries the barkeeper
+    did not produce are cut to the output window ``[t_start, t_end]``; at full range
+    they are copied unchanged. Non-time data (noise estimates) is always copied whole.
+    Root attributes the barkeeper did not set are copied too.
+    """
     import h5py
 
     with h5py.File(source_path, "r") as source:
-        if "noise_estimates" in source:
-            source.copy("noise_estimates", dest)
-
-        for group_name in ("ltts", "orbits"):
-            if group_name not in source:
+        for key in source.keys():
+            if key == "tdis":
+                tdis_src = source["tdis"]
+                if "sampling" not in tdis_src:
+                    continue
+                s_t0 = float(tdis_src["sampling"].attrs["t0"])
+                s_dt = float(tdis_src["sampling"].attrs["dt"])
+                s_size = int(tdis_src["sampling"].attrs["size"])
+                start, stop = _time_window_sample_range(s_t0, s_dt, s_size, t_start, t_end)
+                for name in tdis_src:
+                    if name in dest["tdis"] or name == "sampling":
+                        continue
+                    item = tdis_src[name]
+                    if item.shape and item.shape[0] == s_size:
+                        dest["tdis"].create_dataset(
+                            name, data=item[start:stop], compression="gzip"
+                        )
+                    else:
+                        source.copy(f"tdis/{name}", dest["tdis"])
+            elif key in dest:
                 continue
-            sampling = source[group_name].get("sampling")
-            if sampling is None or "fmin" in sampling.attrs:
-                continue
-            t0 = float(sampling.attrs["t0"])
-            dt = float(sampling.attrs["dt"])
-            size = int(sampling.attrs["size"])
-            start, stop = _time_window_sample_range(t0, dt, size, t_start, t_end)
-            _copy_time_sliced_group(source, dest, group_name, start, stop)
+            elif key == "noise_estimates" or not _is_time_indexed(source[key]):
+                source.copy(key, dest)
+            else:
+                t0 = float(source[key]["sampling"].attrs["t0"])
+                dt = float(source[key]["sampling"].attrs["dt"])
+                size = int(source[key]["sampling"].attrs["size"])
+                start, stop = _time_window_sample_range(t0, dt, size, t_start, t_end)
+                _copy_time_sliced_group(source, dest, key, start, stop)
 
-        for attr_name in ("lolipops_version",):
-            if attr_name in source.attrs and attr_name not in dest.attrs:
-                dest.attrs[attr_name] = source.attrs[attr_name]
+        for attr_name, value in source.attrs.items():
+            if attr_name not in dest.attrs:
+                dest.attrs[attr_name] = value
 
 
 def _save_compact(path: str, result: ProcessedResult) -> None:
@@ -984,7 +1008,6 @@ def _save_l1(path: str, result: ProcessedResult, *, include_auxiliary: bool) -> 
         )
 
     n_samples = len(result.series[result.channels[0]])
-    t_end = result.t0 + max(0, n_samples - 1) * result.dt
     pipeline_name = "mojito-barkeeper-processed"
     if result.summary:
         pipeline_name = f"{pipeline_name} ({result.summary})"
@@ -1018,7 +1041,7 @@ def _save_l1(path: str, result: ProcessedResult, *, include_auxiliary: bool) -> 
                 handle,
                 result.source_paths[0],
                 t_start=result.t0,
-                t_end=t_end,
+                t_end=result.t0 + max(0, n_samples - 1) * result.dt,
             )
 
 

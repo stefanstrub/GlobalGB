@@ -82,6 +82,15 @@ with h5py.File(fn, 'r') as f:
 pGB_injected_df = pl.DataFrame(pGB_injected, schema=PARAM_NAMES)
 pGB_injected_df = pGB_injected_df.sort('Frequency')
 
+# plot frequency - frequency derivatvie of injected signals
+pGB_injected_df_positive_fdot = pGB_injected_df.filter(pl.col('FrequencyDerivative') > 0)
+pGB_injected_df_negative_fdot = pGB_injected_df.filter(pl.col('FrequencyDerivative') < 0)
+fig = plt.figure()
+plt.loglog(pGB_injected_df_positive_fdot['Frequency'],np.abs(pGB_injected_df_positive_fdot['FrequencyDerivative']),'.', markersize= 3, alpha = 0.6, zorder = 5, label = 'Injected '+ str(len(pGB_injected))+' signals')
+plt.loglog(pGB_injected_df_negative_fdot['Frequency'],np.abs(pGB_injected_df_negative_fdot['FrequencyDerivative']),'.', markersize= 3, alpha = 0.6, zorder = 5, label = 'Injected '+ str(len(pGB_injected))+' signals')
+plt.legend()
+plt.show()
+
 with h5py.File(config.save_path+'/match_results_'+config.data_set+'_SNR_threshold_'+str(int(config.snr_threshold))+'_seed'+str(config.seed)+'_'+config.match_criteria+'.h5', 'r') as f:
         found_sources = np.array(f['found_sources'][:])
         injected_sources = np.array(f['injected_sources'][:])
@@ -156,6 +165,24 @@ plt.legend(markerscale=4, loc = 'upper right')
 plt.grid(True)
 # plt.savefig(config.save_path+'/Evaluation/'+parameter_y+save_name+'injected_not_matched_found_matched_found_not_matched'+end_string,dpi=300,bbox_inches='tight')
 plt.show(block=True)
+
+fdot_threshold = 0.01/(365*24*3600*2)**2*10
+mask_fdot = np.abs(found_sources_matched[:,PARAM_INDICES['FrequencyDerivative']]) > fdot_threshold
+found_sources_matched_fdot = found_sources_matched[mask_fdot]
+mask_fdot_negative = found_sources_matched[:,PARAM_INDICES['FrequencyDerivative']] < -fdot_threshold
+found_sources_matched_fdot_negative = found_sources_matched[mask_fdot_negative]
+mask_fdot_positive = found_sources_matched[:,PARAM_INDICES['FrequencyDerivative']] > fdot_threshold
+found_sources_matched_fdot_positive = found_sources_matched[mask_fdot_positive]
+mask_negative = found_sources_matched[:,PARAM_INDICES['FrequencyDerivative']] < 0
+found_sources_matched_negative = found_sources_matched[mask_negative]
+print('Number of matched signals with negative frequency derivative:', len(found_sources_matched_negative), 'out of', len(found_sources_matched), 'matched signals')
+
+
+
+# plot histogram of fround soures frequency derivative
+plt.figure(figsize=(10,6))
+plt.hist(found_sources_matched[:,PARAM_INDICES['FrequencyDerivative']], bins=50, alpha=0.5, label='Recovered not matched', density=True)
+plt.show()
 
 parameters_to_plot = found_sources_not_matched_df.sort('Frequency')
 chandrasekhar_limit = 1.4

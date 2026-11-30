@@ -87,13 +87,97 @@ def load_data_spectrum(loader, channel):
     return freq, asd, channel
 
 
+GEEMOO_DATA_PATH = "/home/stefan/LDC/Mojito/data/data_geemoo/tdi_combined.h5"
+
+
+def load_geemoo_tdi(channel_combination, path=GEEMOO_DATA_PATH):
+    """
+    Load all geemoo time-domain TDI channels. Returns (t, {channel: values}) with
+    t the time axis in seconds from ``data/grid/axis0``.
+    """
+    with h5py.File(path, "r") as f:
+        axis = f["data/grid/axis0"]
+        dt = float(axis.attrs["step"])
+        t0 = float(axis.attrs["start"])
+        entries = f["data/entries"]
+        tdi = {ch: np.asarray(entries[0, i, 0, 0, :], dtype=np.float64)
+               for i, ch in enumerate(channel_combination)}
+    n = len(next(iter(tdi.values())))
+    t = t0 + dt * np.arange(n)
+    print(f"Loaded geemoo TDI channels {channel_combination} ({n} samples, dt={dt} s)")
+    return t, tdi
+
+
+def load_geemoo_asd(channel, channel_combination, fmin, fmax, path=GEEMOO_DATA_PATH):
+    """
+    Load the time-domain geemoo TDI data (``data/entries`` with shape
+    (1, n_channels, 1, 1, n_samples), sampling step from ``data/grid/axis0``)
+    and return (freq, asd) of the requested channel on the band [fmin, fmax].
+    """
+    with h5py.File(path, "r") as f:
+        entries = f["data/entries"]
+        dt = float(f["data/grid/axis0"].attrs["step"])
+        ch_index = channel_combination.index(channel)
+        x = np.asarray(entries[0, ch_index, 0, 0, :], dtype=np.float64)
+    n = x.size
+    window = np.hanning(n)
+    spec = np.fft.rfft((x - x.mean()) * window)
+    freq = np.fft.rfftfreq(n, d=dt)
+    # One-sided ASD normalised by the window power.
+    psd = 2.0 * dt * np.abs(spec) ** 2 / np.sum(window ** 2)
+    asd = np.sqrt(psd)
+    mask = (freq >= fmin) & (freq <= fmax) & (freq > 0)
+    print(f"Loaded geemoo data channel {channel} ({n} samples, dt={dt} s)")
+    return freq[mask], asd[mask]
+
+preprocessed_data_path = "/home/stefan/LDC/Mojito/data/GB/L1_0p4Hz/GB_731d_2.5s_L1_source0_0_20251205T020733787241Z_noisy_VGB_preprocessed.h5"
+
+
+def load_barkeeper_tdi(channel_combination, path=preprocessed_data_path):
+    """
+    Load the preprocessed barkeeper time-domain TDI channels (``tdis/<channel>2``).
+    Returns (t, {channel: values}) with t the time axis in seconds from ``tdis/sampling``.
+    """
+    with h5py.File(path, "r") as f:
+        dt = float(f["tdis/sampling"].attrs["dt"])
+        t0 = float(f["tdis/sampling"].attrs["t0"])
+        tdi = {ch: np.asarray(f[f"tdis/{ch}2"][:], dtype=np.float64) for ch in channel_combination}
+    n = len(next(iter(tdi.values())))
+    t = t0 + dt * np.arange(n)
+    print(f"Loaded barkeeper TDI channels {channel_combination} ({n} samples, dt={dt} s)")
+    return t, tdi
+
+
+def load_barkeeper_asd(channel, channel_combination, fmin, fmax, path=preprocessed_data_path):
+    """
+    Load the preprocessed barkeeper data (time-domain TDI in ``tdis/<channel>2``,
+    sampling step in ``tdis/sampling``) and return (freq, asd) of the requested
+    channel on the band [fmin, fmax].
+    """
+    with h5py.File(path, "r") as f:
+        dt = float(f["tdis/sampling"].attrs["dt"])
+        if channel not in channel_combination:
+            raise ValueError(f"Channel {channel} not in {channel_combination}")
+        x = np.asarray(f[f"tdis/{channel}2"][:], dtype=np.float64)
+    n = x.size
+    window = np.hanning(n)
+    spec = np.fft.rfft((x - x.mean()) * window)
+    freq = np.fft.rfftfreq(n, d=dt)
+    psd = 2.0 * dt * np.abs(spec) ** 2 / np.sum(window ** 2)
+    asd = np.sqrt(psd)
+    mask = (freq >= fmin) & (freq <= fmax) & (freq > 0)
+    print(f"Loaded barkeeper data channel {channel} ({n} samples, dt={dt} s)")
+    return freq[mask], asd[mask]
+
 def build_waveform_generator(config, loader):
     """Build the JaxGB waveform generator the same way as match_GBs.GBMatchingPipeline.setup."""
     with h5py.File(config.data_path, "r") as fid:
         orbits_data = fid["orbits"]
         sampling = dict(orbits_data["sampling"].attrs)
+        # Grid from the sample count: arange over [t0, t0 + duration) can give one extra point.
+        n_orbit = orbits_data["sc_position_1"].shape[0]
         orbits = lisaorbits.InterpolatedOrbits(
-            np.arange(sampling["t0"], sampling["t0"] + sampling["duration"], sampling["dt"]),
+            sampling["t0"] + sampling["dt"] * np.arange(n_orbit),
             np.stack([orbits_data["sc_position_1"][:],
                       orbits_data["sc_position_2"][:],
                       orbits_data["sc_position_3"][:]]).swapaxes(0, 1),
@@ -184,6 +268,7 @@ def main(argv=None):
     freq, asd, channel = load_data_spectrum(loader, args.channel)
     data_mask = in_range(freq, args.fmin, args.fmax) & (freq > 0)
 
+    
     # Waveform generation. Injected sources are already in the T_INIT frame; found
     # sources are shifted there first, matching the match_GBs pipeline.
     channel_index = config.channel_combination.index(channel)
@@ -201,8 +286,9 @@ def main(argv=None):
     )
     save_waveforms(wave_output, {"injected": inj_waves, "found": found_waves}, config.channel_combination)
 
+
     inj_amp = sum_waveform_amplitude(inj_waves, freq, args.fmin, args.fmax)
-    found_amp = sum_waveform_amplitude([found_waves[0]], freq, args.fmin, args.fmax)
+    found_amp = sum_waveform_amplitude(found_waves, freq, args.fmin, args.fmax)
 
     fig, ax = plt.subplots(figsize=(10, 6))
     ax.plot(freq[data_mask], asd[data_mask], color="0.6", lw=0.8, label=f"Data (channel {channel})", zorder=0)
@@ -210,6 +296,9 @@ def main(argv=None):
               label="Injected waveforms (summed)", zorder=1)
     ax.plot(freq[data_mask], found_amp[data_mask], color="C0", lw=0.8, alpha=0.8,
               label="Found waveforms (summed)", zorder=1)
+    geemoo_freq, geemoo_asd = load_geemoo_asd(channel, config.channel_combination, args.fmin, args.fmax)
+    ax.plot(geemoo_freq, geemoo_asd, color="C2", lw=0.8, alpha=0.9,
+            label=f"Geemoo TDI data (channel {channel})", zorder=0.5)
     ax.plot(inj_sel[:, f_idx], inj_sel[:, a_idx], "+", color="C1", ms=8, label=f"Injected ({len(inj_sel)})")
     ax.plot(found_sel[:, f_idx], found_sel[:, a_idx], "o", mfc="none", color="C0", ms=6,
             label=f"Found ({len(found_sel)})")
@@ -227,6 +316,36 @@ def main(argv=None):
     if args.output:
         fig.savefig(args.output, dpi=200, bbox_inches="tight")
         print(f"Saved figure to {args.output}")
+    else:
+        plt.show()
+
+    # All TDI channels (geemoo and barkeeper) in the time domain, one panel per channel.
+    # Series are decimated for plotting only; both datasets are overlaid.
+    t_bk, tdi_bk = load_barkeeper_tdi(config.channel_combination)
+    t_gm, tdi_gm = load_geemoo_tdi(config.channel_combination)
+    max_points = 200_000
+    fig_t, axes_t = plt.subplots(len(config.channel_combination), 1,
+                                 figsize=(10, 2.5 * len(config.channel_combination)), sharex=False)
+    axes_t = np.atleast_1d(axes_t)
+    for ax_t, ch in zip(axes_t, config.channel_combination):
+        s_bk = max(1, len(t_bk) // max_points)
+        s_gm = max(1, len(t_gm) // max_points)
+        ax_t.plot(t_gm[::s_gm], tdi_gm[ch][::s_gm], color="C2", lw=0.5, alpha=0.8,
+                  label=f"Geemoo TDI {ch}")
+        ax_t.plot(t_bk[::s_bk], tdi_bk[ch][::s_bk], color="C4", lw=0.5, alpha=0.8,
+                  label=f"Barkeeper TDI {ch}2")
+        ax_t.set_ylabel(f"TDI {ch}")
+        ax_t.grid(alpha=0.3)
+        ax_t.legend(loc="upper right")
+    axes_t[-1].set_xlabel("$t$ (s)")
+    axes_t[0].set_title("TDI channels: geemoo and barkeeper (each series on its own time origin)")
+    fig_t.tight_layout()
+
+    if args.output:
+        base, ext = os.path.splitext(args.output)
+        tdi_output = f"{base}_tdi{ext or '.png'}"
+        fig_t.savefig(tdi_output, dpi=200, bbox_inches="tight")
+        print(f"Saved TDI figure to {tdi_output}")
     else:
         plt.show()
 
