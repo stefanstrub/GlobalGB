@@ -102,53 +102,6 @@ N_PARAMS = len(PARAM_NAMES)
 N_PARAMS_NO_AMP = N_PARAMS - 1  # Without Amplitude
 PARAM_NAMES_NO_AMP = [p for p in PARAM_NAMES if p != 'Amplitude']
 PARAM_LOG_UNIFORM = ['Amplitude']  # Default log-uniform parameters
-# FrequencyDerivative: two-branch prior, log-uniform in |fdot|, zero probability in the gap around 0.
-# Unit-cube coordinate v in [0, 1]: v < 0.5 -> negative band, v >= 0.5 -> positive band.
-# Band edges scale with the physical frequency f:
-#   negative: |fdot| from 5e-23 (inner, at f = 3e-4) to 2e-20 (outer), scaling f^(16/3)
-#   positive: fdot from 3e-23 (inner, at f = 1e-4) to 3e-21 (outer), scaling f^(11/3)
-PARAM_ASINH = ['FrequencyDerivative']  # fdot uses the two-branch coordinate above
-
-def _fdot_log_edges(f):
-    f = np.asarray(f, dtype=float)
-    ln_in_n = np.log10(5e-23 * (f / 3e-4) ** (16/3))
-    ln_out_n = np.log10(2e-20 * (f / 3e-4) ** (16/3))
-    ln_in_p = np.log10(3e-23 * (f / 1e-4) ** (11/3))
-    ln_out_p = np.log10(3e-21 * (f / 1e-4) ** (11/3))
-    return ln_in_n, ln_out_n, ln_in_p, ln_out_p
-
-def fdot_from_unit(v, f):
-    """Unit-cube value v (and physical frequency f) -> physical fdot."""
-    ln_in_n, ln_out_n, ln_in_p, ln_out_p = _fdot_log_edges(f)
-    v = np.asarray(v, dtype=float)
-    neg = v < 0.5
-    logmag = np.where(neg,
-                      ln_in_n + (1.0 - 2.0 * v) * (ln_out_n - ln_in_n),
-                      ln_in_p + (2.0 * v - 1.0) * (ln_out_p - ln_in_p))
-    return np.where(neg, -1.0, 1.0) * 10 ** logmag
-
-def fdot_to_unit(fdot, f):
-    """Physical fdot (and physical frequency f) -> unit-cube value v."""
-    ln_in_n, ln_out_n, ln_in_p, ln_out_p = _fdot_log_edges(f)
-    fdot = np.asarray(fdot, dtype=float)
-    neg = fdot < 0
-    with np.errstate(divide="ignore"):
-        mag = np.log10(np.abs(fdot))
-    v_n = 0.5 * (1.0 - (mag - ln_in_n) / (ln_out_n - ln_in_n))
-    v_p = 0.5 + 0.5 * (mag - ln_in_p) / (ln_out_p - ln_in_p)
-    return np.clip(np.where(neg, v_n, v_p), 0.0, 1.0)
-
-def _fdot_from_unit_jax(v, f):
-    f = jnp.asarray(f, dtype=float)
-    ln_in_n = jnp.log10(5e-23 * (f / 3e-4) ** (16/3))
-    ln_out_n = jnp.log10(2e-20 * (f / 3e-4) ** (16/3))
-    ln_in_p = jnp.log10(3e-23 * (f / 1e-4) ** (11/3))
-    ln_out_p = jnp.log10(3e-21 * (f / 1e-4) ** (11/3))
-    neg = v < 0.5
-    logmag = jnp.where(neg,
-                       ln_in_n + (1.0 - 2.0 * v) * (ln_out_n - ln_in_n),
-                       ln_in_p + (2.0 * v - 1.0) * (ln_out_p - ln_in_p))
-    return jnp.where(neg, -1.0, 1.0) * 10 ** logmag
 
 
 @dataclass
@@ -181,12 +134,9 @@ def scaletooriginal_jax(previous_max, boundaries):
 
     lower = bounds_arr[:, 0]
     upper = bounds_arr[:, 1]
-    fi = PARAM_INDICES["FrequencyDerivative"]
-    f0 = PARAM_INDICES["Frequency"]
     scaled = previous_max * (upper - lower) + lower
 
     out = scaled
-    out = out.at[fi].set(_fdot_from_unit_jax(previous_max[fi], scaled[f0]))
     out = out.at[PARAM_INDICES["Declination"]].set(
         jnp.arcsin(scaled[PARAM_INDICES["Declination"]])
     )
@@ -212,14 +162,12 @@ def frequency_derivative_tyson_lower(f):
     return -5*10**-6*f**(13/3)
 
 def frequency_derivative_mojito_lower(f):
-    # negative-fdot band edge: -2e-20 at f = 3e-4, scaling as f^(16/3)
-    return -2*10**-20*(f/0.0003)**(16/3)
+    return -2*10**-20*(f/0.0004)**(16/3)
 
 def frequency_derivative_mojito_lower_reduced(f):
-    return -2*10**-21*(f/0.0003)**(16/3)
+    return -2*10**-21*(f/0.0004)**(16/3)
 
 def frequency_derivative_mojito_upper(f):
-    # positive-fdot band edge: 3e-21 at f = 1e-4, scaling as f^(11/3)
     return 3*10**-21*(f/0.0001)**(11/3)
 
 
@@ -250,9 +198,6 @@ def scaletooriginal(previous_max, boundaries, parameters=None):
             maxpGB[:, i] = np.arcsin(scaled)
         elif param == "Inclination":
             maxpGB[:, i] = np.arccos(scaled)
-        elif param in PARAM_ASINH:
-            # Frequency (index 0) is already filled since PARAM_NAMES starts with it
-            maxpGB[:, i] = fdot_from_unit(previous_max[:, i], maxpGB[:, PARAM_INDICES["Frequency"]])
         elif i in log_uniform_indices:
             maxpGB[:, i] = 10**scaled
         else:
@@ -365,9 +310,6 @@ def scaleto01(params, boundaries, parameters=None):
             transformed = np.sin(params[:, i])
         elif param == "Inclination":
             transformed = np.cos(params[:, i])
-        elif param in PARAM_ASINH:
-            transformed = fdot_to_unit(params[:, i], params[:, PARAM_INDICES["Frequency"]])
-            lower, upper = 0.0, 1.0
         elif i in log_uniform_indices:
             transformed = np.log10(params[:, i])
         else:
@@ -467,13 +409,8 @@ def reduce_boundaries(maxpGB, boundaries, parameters=None, ratio=0.1):
         else:
             center = maxpGB[i]
         
-        if param in PARAM_ASINH:
-            # fdot is parameterised by the two-branch unit coordinate, which is not
-            # narrowed through the boundaries; keep its band unchanged here.
-            continue
-        else:
-            boundaries_reduced[i, 0] = max(center - half_width, bounds_arr[i, 0])
-            boundaries_reduced[i, 1] = min(center + half_width, bounds_arr[i, 1])
+        boundaries_reduced[i, 0] = max(center - half_width, bounds_arr[i, 0])
+        boundaries_reduced[i, 1] = min(center + half_width, bounds_arr[i, 1])
     
     return boundaries_reduced
     

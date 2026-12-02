@@ -35,7 +35,7 @@ from globalGB.config import load_config
 from DataLoader.data_loader import LISADataLoader
 
 from globalGB.search_utils_GB import PARAM_NAMES, PARAM_INDICES, frequency_derivative_mojito_lower, frequency_derivative_mojito_upper
-# from globalGB.search_utils_GB import frequency_derivative_tyson_lower, frequency_derivative_tyson_upper, frequency_derivative, frequency_derivative_mojito_lower_step
+from globalGB.search_utils_GB import frequency_derivative_tyson_lower, frequency_derivative_tyson_upper, frequency_derivative, frequency_derivative_mojito_lower
 jax.config.update('jax_default_device', jax.devices('cpu')[0])
 jax.config.update("jax_enable_x64", True)
 
@@ -83,11 +83,17 @@ pGB_injected_df = pl.DataFrame(pGB_injected, schema=PARAM_NAMES)
 pGB_injected_df = pGB_injected_df.sort('Frequency')
 
 # plot frequency - frequency derivatvie of injected signals
+# plot frequency boudaries
 pGB_injected_df_positive_fdot = pGB_injected_df.filter(pl.col('FrequencyDerivative') > 0)
 pGB_injected_df_negative_fdot = pGB_injected_df.filter(pl.col('FrequencyDerivative') < 0)
+f_min = config.frequency_range[0]
+f_max = config.frequency_range[1]
+freqs = np.logspace(np.log10(f_min), np.log10(f_max), 1000)
 fig = plt.figure()
 plt.loglog(pGB_injected_df_positive_fdot['Frequency'],np.abs(pGB_injected_df_positive_fdot['FrequencyDerivative']),'.', markersize= 3, alpha = 0.6, zorder = 5, label = 'Injected '+ str(len(pGB_injected))+' signals')
 plt.loglog(pGB_injected_df_negative_fdot['Frequency'],np.abs(pGB_injected_df_negative_fdot['FrequencyDerivative']),'.', markersize= 3, alpha = 0.6, zorder = 5, label = 'Injected '+ str(len(pGB_injected))+' signals')
+plt.loglog(freqs,np.abs(frequency_derivative_mojito_lower(freqs)),'k', label=r'proposed prior')
+plt.loglog(freqs,np.abs(frequency_derivative_tyson_lower(freqs)),'k', label=r'proposed prior')
 plt.legend()
 plt.show()
 
